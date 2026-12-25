@@ -238,8 +238,124 @@ async function routeChunkMax9(chunkCoords, startHeading = null, radius = 45) {
   return null;
 }
 
-export async function routeBusWithValhalla(rawStopCoords, chunkCache = null) {
-  const clean = cleanWaypoints(rawStopCoords);
+const REAL_ROTARY_RE = /駅|イオン|車庫|ターミナル|空港|産交|駐車場|営業所|病院/;
+
+/**
+ * Detect a false Valhalla `type: 'through'` periscope/lollipop detour loop
+ * (e.g. a stop pin sitting 10–25m past a Y-fork or on the wrong side of a divided road):
+ * returns the loop span { i, j, loopLen } or null if clean.
+ */
+function findLollipopLoop(pts) {
+  if (!pts || pts.length < 6) return null;
+  const cum = [0];
+  for (let k = 1; k < pts.length; k++) {
+    cum.push(cum[k - 1] + haversineMeters(pts[k - 1], pts[k]));
+  }
+  for (let i = 1; i < pts.length - 4; i++) {
+    for (let j = i + 3; j < pts.length - 1; j++) {
+      const loopLen = cum[j] - cum[i];
+      if (loopLen < 160) continue;
+      if (loopLen > 1200) break;
+      if (haversineMeters(pts[i], pts[j]) <= 35) {
+        return { i, j, loopLen };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Check if a chunk segment contains a fake lollipop loop caused by a slightly misplaced
+ * intermediate stop pin, and if so, re-route the chunk without that pin — ONLY accepting
+ * the loop-free geometry if it still passes within 60m of the skipped stop!
+ */
+async function healChunkLollipops(slice, sliceNames, seg, startHeading, chunkCache) {
+  let curSlice = slice;
+  let curNames = sliceNames;
+  let curSeg = seg;
+
+  for (let pass = 0; pass < 2; pass++) {
+    const loop = findLollipopLoop(curSeg);
+    if (!loop || curSlice.length <= 2) break;
+
+    // Find which intermediate stop (1 .. curSlice.length - 2) sits closest to the loop midpoint
+    const midPt = curSeg[Math.floor((loop.i + loop.j) / 2)];
+    const entryPt = curSeg[loop.i];
+    let bestIdx = -1;
+    let bestD = Infinity;
+    for (let k = 1; k < curSlice.length - 1; k++) {
+      const name = curNames?.[k] || '';
+      if (REAL_ROTARY_RE.test(name)) continue;
+      const d = Math.min(
+        haversineMeters(curSlice[k], entryPt),
+        haversineMeters(curSlice[k], midPt)
+      );
+      if (d < bestD) {
+        bestD = d;
+        bestIdx = k;
+      }
+    }
+
+    if (bestIdx === -1 || bestD > 260) break;
+
+    const skippedCoord = curSlice[bestIdx];
+    const nextSlice = curSlice.filter((_, idx) => idx !== bestIdx);
+    const nextNames = curNames ? curNames.filter((_, idx) => idx !== bestIdx) : null;
+
+    const headingBucket =
+      startHeading !== null ? Math.round(startHeading / 15) * 15 : 'none';
+    const healKey =
+      nextSlice.map((c) => `${c[0].toFixed(4)},${c[1].toFixed(4)}`).join('|') +
+      `@h${headingBucket}`;
+
+    let healed = chunkCache ? chunkCache[healKey] : null;
+    if (!healed) {
+      try {
+        healed = await routeChunkMax9(nextSlice, startHeading, 45);
+        if (!healed && startHeading !== null) {
+          healed = await routeChunkMax9(nextSlice, null, 45);
+        }
+        if (healed && chunkCache) {
+          chunkCache[healKey] = simplifyPolyline(healed, 0.00003);
+          healed = chunkCache[healKey];
+        }
+      } catch {
+        healed = null;
+      }
+    }
+
+    if (!healed || healed.length < 2) break;
+
+    // Safety guard: ONLY accept if the loop-free road still passes within 60m of the skipped stop!
+    const distToRoad = pointToPolylineDistMeters(skippedCoord, healed);
+    const nextLoop = findLollipopLoop(healed);
+    if (distToRoad <= 60 && (!nextLoop || nextLoop.loopLen < loop.loopLen * 0.5)) {
+      curSlice = nextSlice;
+      curNames = nextNames;
+      curSeg = healed;
+    } else {
+      break;
+    }
+  }
+
+  return curSeg;
+}
+
+export async function routeBusWithValhalla(rawStopCoords, chunkCache = null, rawStopNames = null) {
+  // Clean waypoints while keeping stop names aligned
+  const clean = [];
+  const cleanNames = [];
+  for (let i = 0; i < rawStopCoords.length; i++) {
+    const c = rawStopCoords[i];
+    if (!clean.length || haversineMeters(clean[clean.length - 1], c) >= 20) {
+      clean.push(c);
+      cleanNames.push(rawStopNames ? rawStopNames[i] : '');
+    }
+  }
+  if (clean.length === 1 && rawStopCoords.length >= 2) {
+    clean.push(rawStopCoords[rawStopCoords.length - 1]);
+    cleanNames.push(rawStopNames ? rawStopNames[rawStopNames.length - 1] : '');
+  }
   if (clean.length < 2) return clean.map((c) => roundCoord(c));
 
   const MAX_CHUNK = 9;
@@ -248,6 +364,7 @@ export async function routeBusWithValhalla(rawStopCoords, chunkCache = null) {
   for (let start = 0; start < clean.length - 1; start += MAX_CHUNK - 1) {
     const end = Math.min(clean.length, start + MAX_CHUNK);
     const slice = clean.slice(start, end);
+    const sliceNames = cleanNames.slice(start, end);
     if (slice.length < 2) break;
 
     // Only constrain seam heading on straight corridors (<= 35 deg turn);
@@ -294,6 +411,11 @@ export async function routeBusWithValhalla(rawStopCoords, chunkCache = null) {
         chunkCache[chunkKey] = simplifyPolyline(seg, 0.00003);
         seg = chunkCache[chunkKey];
       }
+    }
+
+    // Automatically detect and heal any fake Y-fork / divided-road periscope lollipop loops
+    if (seg && findLollipopLoop(seg)) {
+      seg = await healChunkLollipops(slice, sliceNames, seg, startHeading, chunkCache);
     }
 
     const chosen = seg || slice;

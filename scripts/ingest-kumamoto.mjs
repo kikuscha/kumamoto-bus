@@ -511,6 +511,7 @@ async function main() {
           sig: patternSig,
           shapeId,
           coords: stopEntries.map((e) => e.coord),
+          names: stopEntries.map((e) => stopsOut[e.stopId]?.nameJa || ''),
         });
       }
       const shapeId = uniquePatterns.get(patternSig).shapeId;
@@ -573,7 +574,7 @@ async function main() {
   let assembled = 0;
   let lastSavedChunks = startChunks;
   await batchPromises(patternList, 4, 40, async (pat) => {
-    const shape = await routeBusWithValhalla(pat.coords, chunkCache);
+    const shape = await routeBusWithValhalla(pat.coords, chunkCache, pat.names);
     shapesOut[pat.shapeId] = shape;
     extendBounds(shape);
     assembled++;
