@@ -163,14 +163,37 @@ async function traceBusShape(coords) {
   return null;
 }
 
-/** Fallback: Valhalla `/route` in chunks of <= 9 locations (respects Valhalla's max=10 limit) */
-async function routeChunkMax9(chunkCoords) {
-  const locations = chunkCoords.map(([lng, lat], idx) => ({
-    lat,
-    lon: lng,
-    type: idx === 0 || idx === chunkCoords.length - 1 ? 'break' : 'through',
-    radius: 50,
-  }));
+function bearingDeg(a, b) {
+  const lat1 = (a[1] * Math.PI) / 180;
+  const lat2 = (b[1] * Math.PI) / 180;
+  const dLon = ((b[0] - a[0]) * Math.PI) / 180;
+  const y = Math.sin(dLon) * Math.cos(lat2);
+  const x =
+    Math.cos(lat1) * Math.sin(lat2) -
+    Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
+  return Math.round(((Math.atan2(y, x) * 180) / Math.PI + 360) % 360);
+}
+
+/**
+ * Primary: Valhalla `/route` (`costing: 'bus'`) in chunks of <= 9 locations.
+ * Respects OSM road hierarchy (prefers main bus arterials/boulevards over residential
+ * shortcuts), avoids living streets/alleys, and keeps outbound/inbound on the same
+ * two-way streets without arbitrary Meili map-snap side-street detours.
+ */
+async function routeChunkMax9(chunkCoords, startHeading = null, radius = 45) {
+  const locations = chunkCoords.map(([lng, lat], idx) => {
+    const loc = {
+      lat,
+      lon: lng,
+      type: idx === 0 || idx === chunkCoords.length - 1 ? 'break' : 'through',
+      radius,
+    };
+    if (idx === 0 && startHeading !== null) {
+      loc.heading = startHeading;
+      loc.heading_tolerance = 70;
+    }
+    return loc;
+  });
 
   const body = JSON.stringify({
     costing: 'bus',
@@ -178,12 +201,17 @@ async function routeChunkMax9(chunkCoords) {
       bus: {
         use_highways: 0.35,
         use_tolls: 0.0,
+        use_living_streets: 0.0,
+        use_tracks: 0.0,
+        alley_factor: 10.0,
+        service_penalty: 150,
+        maneuver_penalty: 20,
       },
     },
     locations,
   });
 
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= 4; attempt++) {
     const res = await fetch(VALHALLA_ROUTE_URL, {
       method: 'POST',
       headers: {
@@ -191,10 +219,10 @@ async function routeChunkMax9(chunkCoords) {
         'User-Agent': 'KumamotoTransportation/1.0',
       },
       body,
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(18000),
     });
     if (res.status === 429 || res.status >= 500) {
-      await new Promise((r) => setTimeout(r, 1000 * attempt));
+      await new Promise((r) => setTimeout(r, 1200 * attempt));
       continue;
     }
     if (!res.ok) return null;
@@ -205,41 +233,56 @@ async function routeChunkMax9(chunkCoords) {
   return null;
 }
 
-export async function routeBusWithValhalla(rawStopCoords) {
+export async function routeBusWithValhalla(rawStopCoords, chunkCache = null) {
   const clean = cleanWaypoints(rawStopCoords);
   if (clean.length < 2) return clean.map((c) => roundCoord(c));
 
-  // Express routes with <= 9 stops (like 3-stop AP-1 Airport Bus) route cleanly in a single /route call
-  let maxStopGap = 0;
-  for (let i = 1; i < clean.length; i++) {
-    const g = haversineMeters(clean[i - 1], clean[i]);
-    if (g > maxStopGap) maxStopGap = g;
-  }
-
-  // 1. Try single-call HMM Viterbi bus map-matching when stops are reasonably spaced
-  if (clean.length > 9 && maxStopGap <= 2500) {
-    try {
-      const traced = await traceBusShape(clean);
-      if (traced && isShapeCoveringStops(traced, clean)) {
-        return simplifyPolyline(traced, 0.00003);
-      }
-    } catch {
-      // Fall through to chunked /route
-    }
-  }
-
-  // 2. Chunked /route (<= 9 locations per call) — never truncates across long express legs
   const MAX_CHUNK = 9;
   const full = [];
+
   for (let start = 0; start < clean.length - 1; start += MAX_CHUNK - 1) {
-    const slice = clean.slice(start, Math.min(clean.length, start + MAX_CHUNK));
+    const end = Math.min(clean.length, start + MAX_CHUNK);
+    const slice = clean.slice(start, end);
     if (slice.length < 2) break;
-    let seg = null;
-    try {
-      seg = await routeChunkMax9(slice);
-    } catch {
-      seg = null;
+
+    const startHeading =
+      start > 0 ? bearingDeg(clean[start - 1], clean[start]) : null;
+    const headingBucket =
+      startHeading !== null ? Math.round(startHeading / 15) * 15 : 'none';
+    const chunkKey =
+      slice.map((c) => `${c[0].toFixed(4)},${c[1].toFixed(4)}`).join('|') +
+      `@h${headingBucket}`;
+
+    let seg = chunkCache ? chunkCache[chunkKey] : null;
+
+    if (!seg) {
+      try {
+        seg = await routeChunkMax9(slice, startHeading, 45);
+        // If heading-constrained seam fails (e.g. sharp turnaround right at seam), retry freely
+        if (!seg && startHeading !== null) {
+          seg = await routeChunkMax9(slice, null, 45);
+        }
+        // If still rejected (off-road rural terminal pin), widen snap radius
+        if (!seg) {
+          seg = await routeChunkMax9(slice, null, 110);
+        }
+        // Final fallback: trace_route for this chunk
+        if (!seg) {
+          const traced = await traceBusShape(slice);
+          if (traced && isShapeCoveringStops(traced, slice)) {
+            seg = traced;
+          }
+        }
+      } catch {
+        seg = null;
+      }
+
+      if (seg && chunkCache) {
+        chunkCache[chunkKey] = simplifyPolyline(seg, 0.00003);
+        seg = chunkCache[chunkKey];
+      }
     }
+
     const chosen = seg || slice;
     if (full.length === 0) full.push(...chosen);
     else for (let k = 1; k < chosen.length; k++) full.push(chosen[k]);

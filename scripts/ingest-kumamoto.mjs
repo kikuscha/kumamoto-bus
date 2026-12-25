@@ -29,10 +29,17 @@ import { isShapeCoveringStops, routeBusWithValhalla } from './lib/valhallaRouter
 
 const ROOT = process.cwd();
 const RAW_DIR = path.join(ROOT, 'data', 'raw');
-const CACHE_PATH = path.join(ROOT, 'data', 'cache', 'kumamoto-valhalla-cache.json');
+const CACHE_PATH = path.join(ROOT, 'data', 'cache', 'kumamoto-valhalla-route-v2-cache.json');
+const CHUNK_CACHE_PATH = path.join(ROOT, 'data', 'cache', 'kumamoto-valhalla-route-v2-chunks.json');
 const OUT_DIR = path.join(ROOT, 'public', 'data');
 
 const SAKURAMACHI_COORD = [130.70354, 32.79982];
+
+// Known GTFS stop coordinate typos verified against Google Maps
+const STOP_COORD_OVERRIDES = {
+  // 鶴の原温泉 outbound pin was misplaced 100m west on a narrow side alley; snap to the actual main-road stop
+  'dentetsu:100983_2': [130.72888, 32.8689],
+};
 
 // Canonical normal operating dates (avoiding Dec 29–Jan 3 New Year special timetables)
 const CANONICAL_DATES = {
@@ -338,6 +345,7 @@ async function batchPromises(items, concurrency, delayMs, fn) {
 async function main() {
   await fs.mkdir(OUT_DIR, { recursive: true });
   const valhallaCache = await loadGeometryCache(CACHE_PATH);
+  const chunkCache = await loadGeometryCache(CHUNK_CACHE_PATH);
 
   const stopsOut = {};
   const shapesOut = {};
@@ -462,7 +470,7 @@ async function main() {
           : `${feed.prefix}:${sObj.stop_id}`;
         const coord = isHub
           ? SAKURAMACHI_COORD
-          : [Number(sObj.stop_lon), Number(sObj.stop_lat)];
+          : STOP_COORD_OVERRIDES[normId] || [Number(sObj.stop_lon), Number(sObj.stop_lat)];
 
         const arrSec =
           parseGtfsTimeSec(st.arrival_time) ?? parseGtfsTimeSec(st.departure_time);
@@ -563,21 +571,27 @@ async function main() {
   );
 
   let routedNow = 0;
-  await batchPromises(patternList, 3, 150, async (pat) => {
+  await batchPromises(patternList, 4, 80, async (pat) => {
     if (!valhallaCache[pat.sig] || !isShapeCoveringStops(valhallaCache[pat.sig], pat.coords)) {
-      valhallaCache[pat.sig] = await routeBusWithValhalla(pat.coords);
+      valhallaCache[pat.sig] = await routeBusWithValhalla(pat.coords, chunkCache);
       routedNow++;
-      if (routedNow % 10 === 0 || routedNow === needsRouting.length) {
-        console.log(`  [Valhalla] ${routedNow}/${needsRouting.length} patterns routed...`);
-        // Checkpoint cache periodically
-        await saveGeometryCache(CACHE_PATH, valhallaCache);
+      if (routedNow % 15 === 0 || routedNow === needsRouting.length) {
+        console.log(`  [Valhalla /route] ${routedNow}/${needsRouting.length} patterns routed (${Object.keys(chunkCache).length} unique chunks cached)...`);
+        // Checkpoint both caches periodically
+        await Promise.all([
+          saveGeometryCache(CACHE_PATH, valhallaCache),
+          saveGeometryCache(CHUNK_CACHE_PATH, chunkCache),
+        ]);
       }
     }
     shapesOut[pat.shapeId] = valhallaCache[pat.sig];
     extendBounds(shapesOut[pat.shapeId]);
   });
 
-  await saveGeometryCache(CACHE_PATH, valhallaCache);
+  await Promise.all([
+    saveGeometryCache(CACHE_PATH, valhallaCache),
+    saveGeometryCache(CHUNK_CACHE_PATH, chunkCache),
+  ]);
 
   // Set fallback primary coordinates on each route
   for (const r of Object.values(routesOut)) {
