@@ -45,6 +45,13 @@ const STOP_COORD_OVERRIDES = {
   'dentetsu:100773_1': [130.7293, 32.85106],
   // 中島（熊本市北区） outbound pin sat 12m north onto a residential side street; snap onto 熊本大津線
   'dentetsu:100778_1': [130.7455, 32.8554],
+  // 河内阿蘇神社前 pins sat 25m west on a shrine frontage road; snap onto Route 501
+  'sanko:101970_1': [130.59307, 32.82484],
+  'sanko:101970_2': [130.59307, 32.82484],
+  // 清田 inbound pin sat 30m east onto a narrow side alley; snap onto the main road matching outbound
+  'sanko:102905_1': [130.60147, 32.82295],
+  // 東部交流センター前 pin sits inside a one-way facility loop causing J3-3 inbound to loop 2.1km; snap to the main road junction
+  'toshi:100645_1': [130.79646, 32.80744],
 };
 
 // Canonical normal operating dates (avoiding Dec 29–Jan 3 New Year special timetables)

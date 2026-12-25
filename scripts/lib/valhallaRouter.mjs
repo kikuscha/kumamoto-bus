@@ -181,16 +181,17 @@ function angleDiffDeg(a, b) {
 
 /**
  * Primary: Valhalla `/route` (`costing: 'bus'`) in chunks of <= 9 locations.
- * Respects OSM road hierarchy (prefers main bus arterials/boulevards over residential
- * shortcuts), avoids living streets/alleys, and keeps outbound/inbound on the same
- * two-way streets without arbitrary Meili map-snap side-street detours.
+ * Uses `type: 'via'` for intermediate bus stops so genuine rural turnarounds
+ * (e.g., Taniozaki, Ueki Onsen, Kitaguchibashi) and slightly off-axis highway stops
+ * never trigger multi-kilometer `through` U-turn avoidance detours, while still
+ * respecting OSM road hierarchy (arterials > residential alleys).
  */
 async function routeChunkMax9(chunkCoords, startHeading = null, radius = 45) {
   const locations = chunkCoords.map(([lng, lat], idx) => {
     const loc = {
       lat,
       lon: lng,
-      type: idx === 0 || idx === chunkCoords.length - 1 ? 'break' : 'through',
+      type: idx === 0 || idx === chunkCoords.length - 1 ? 'break' : 'via',
       radius,
     };
     if (idx === 0 && startHeading !== null) {
@@ -385,23 +386,35 @@ export async function routeBusWithValhalla(rawStopCoords, chunkCache = null, raw
     const sliceNames = cleanNames.slice(start, end);
     if (slice.length < 2) break;
 
-    // Only constrain seam heading on straight corridors (<= 35 deg turn);
-    // never force incoming heading across a corner turn at a chunk boundary!
+    // Only constrain seam heading on straight multi-stop corridors (<= 25 deg turn AND >= 4 stops in chunk);
+    // short tail chunks or curved roads route cleaner unconstrained with `type: 'via'`.
     let startHeading = null;
-    if (start > 0 && start + 1 < clean.length) {
+    if (start > 0 && start + 1 < clean.length && slice.length >= 4) {
       const bIn = bearingDeg(clean[start - 1], clean[start]);
       const bOut = bearingDeg(clean[start], clean[start + 1]);
-      if (angleDiffDeg(bIn, bOut) <= 35) {
+      if (angleDiffDeg(bIn, bOut) <= 25) {
         startHeading = bIn;
       }
     }
     const headingBucket =
       startHeading !== null ? Math.round(startHeading / 15) * 15 : 'none';
-    const chunkKey =
+    const baseKey =
       slice.map((c) => `${c[0].toFixed(4)},${c[1].toFixed(4)}`).join('|') +
       `@h${headingBucket}`;
+    const viaKey = `${baseKey}@via`;
 
-    let seg = chunkCache ? chunkCache[chunkKey] : null;
+    let seg = chunkCache ? chunkCache[viaKey] : null;
+    if (!seg && chunkCache && chunkCache[baseKey]) {
+      const legacy = chunkCache[baseKey];
+      let straight = 0;
+      for (let k = 1; k < slice.length; k++) straight += haversineMeters(slice[k - 1], slice[k]);
+      let actual = 0;
+      for (let k = 1; k < legacy.length; k++) actual += haversineMeters(legacy[k - 1], legacy[k]);
+      // Reuse already-tight legacy chunks; upgrade detoured chunks (>1.22x AND >+180m) to `via`
+      if (!(actual > straight * 1.22 && actual - straight > 180) && findAllLollipopLoops(legacy).length === 0) {
+        seg = legacy;
+      }
+    }
 
     if (!seg) {
       try {
@@ -426,8 +439,8 @@ export async function routeBusWithValhalla(rawStopCoords, chunkCache = null, raw
       }
 
       if (seg && chunkCache) {
-        chunkCache[chunkKey] = simplifyPolyline(seg, 0.00003);
-        seg = chunkCache[chunkKey];
+        chunkCache[viaKey] = simplifyPolyline(seg, 0.00003);
+        seg = chunkCache[viaKey];
       }
     }
 
