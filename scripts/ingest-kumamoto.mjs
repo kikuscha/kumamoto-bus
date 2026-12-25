@@ -41,6 +41,8 @@ const STOP_COORD_OVERRIDES = {
   'dentetsu:100983_2': [130.72888, 32.8689],
   // 鶴の原北口 outbound pin sat 15m south on a side-street T-junction; snap onto the main east-west road
   'dentetsu:100984_2': [130.72614, 32.86943],
+  // 中島（熊本市北区） outbound pin sat 12m north onto a residential side street; snap onto 熊本大津線
+  'dentetsu:100778_1': [130.7455, 32.8554],
 };
 
 // Canonical normal operating dates (avoiding Dec 29–Jan 3 New Year special timetables)

@@ -238,26 +238,27 @@ async function routeChunkMax9(chunkCoords, startHeading = null, radius = 45) {
   return null;
 }
 
-const REAL_ROTARY_RE = /駅|イオン|車庫|ターミナル|空港|産交|駐車場|営業所|病院/;
+const REAL_ROTARY_RE = /駅|イオン|車庫|ターミナル|空港|産交|駐車場|営業所|病院|グランメッセ|佐俣の湯|研究センター|温泉/;
 
 /**
- * Detect a false Valhalla `type: 'through'` periscope/lollipop detour loop
- * (e.g. a stop pin sitting 10–25m past a Y-fork or on the wrong side of a divided road):
- * returns the loop span { i, j, loopLen } or null if clean.
+ * Detect a false Valhalla `type: 'through'` periscope/lollipop detour loop OR
+ * in-and-out side-street spike (e.g. a stop pin sitting 10–25m off the main road
+ * onto a residential side street): returns { i, j, loopLen, chord } or null if clean.
  */
 function findLollipopLoop(pts) {
-  if (!pts || pts.length < 6) return null;
+  if (!pts || pts.length < 4) return null;
   const cum = [0];
   for (let k = 1; k < pts.length; k++) {
     cum.push(cum[k - 1] + haversineMeters(pts[k - 1], pts[k]));
   }
-  for (let i = 1; i < pts.length - 4; i++) {
-    for (let j = i + 3; j < pts.length - 1; j++) {
+  for (let i = 1; i < pts.length - 2; i++) {
+    for (let j = i + 2; j < pts.length - 1; j++) {
       const loopLen = cum[j] - cum[i];
-      if (loopLen < 160) continue;
+      if (loopLen < 75) continue;
       if (loopLen > 1200) break;
-      if (haversineMeters(pts[i], pts[j]) <= 35) {
-        return { i, j, loopLen };
+      const chord = haversineMeters(pts[i], pts[j]);
+      if (chord <= 75 && loopLen >= Math.max(75, chord * 3.5)) {
+        return { i, j, loopLen, chord };
       }
     }
   }
@@ -326,10 +327,10 @@ async function healChunkLollipops(slice, sliceNames, seg, startHeading, chunkCac
 
     if (!healed || healed.length < 2) break;
 
-    // Safety guard: ONLY accept if the loop-free road still passes within 60m of the skipped stop!
+    // Safety guard: ONLY accept if the loop-free road still passes within 50m of the skipped stop!
     const distToRoad = pointToPolylineDistMeters(skippedCoord, healed);
     const nextLoop = findLollipopLoop(healed);
-    if (distToRoad <= 60 && (!nextLoop || nextLoop.loopLen < loop.loopLen * 0.5)) {
+    if (distToRoad <= 50 && (!nextLoop || nextLoop.loopLen < loop.loopLen * 0.5)) {
       curSlice = nextSlice;
       curNames = nextNames;
       curSeg = healed;
@@ -423,5 +424,35 @@ export async function routeBusWithValhalla(rawStopCoords, chunkCache = null, raw
     else for (let k = 1; k < chosen.length; k++) full.push(chosen[k]);
   }
 
-  return simplifyPolyline(full, 0.00003);
+  // Trim tiny out-and-back seam spikes (e.g. driving 40–80m into a side street at a chunk seam and reversing straight back)
+  let trimmed = simplifyPolyline(full, 0.00003);
+  for (let pass = 0; pass < 2; pass++) {
+    const out = [];
+    let i = 0;
+    while (i < trimmed.length) {
+      let skipped = false;
+      if (i > 1 && i < trimmed.length - 3) {
+        for (let span = 2; span <= Math.min(4, trimmed.length - 1 - i); span++) {
+          const j = i + span;
+          if (haversineMeters(trimmed[i], trimmed[j]) <= 12) {
+            let spikeLen = 0;
+            for (let k = i; k < j; k++) spikeLen += haversineMeters(trimmed[k], trimmed[k + 1]);
+            if (spikeLen >= 35 && spikeLen <= 165) {
+              out.push(trimmed[i]);
+              i = j + 1;
+              skipped = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!skipped) {
+        out.push(trimmed[i]);
+        i++;
+      }
+    }
+    trimmed = out;
+  }
+
+  return trimmed;
 }
