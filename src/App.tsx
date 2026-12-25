@@ -16,6 +16,7 @@ import { TransitMapCanvas } from './components/TransitMapCanvas';
 import { ViewModeBar } from './components/ViewModeBar';
 import { TransitHud } from './components/TransitHud';
 import { VehicleTooltip } from './components/VehicleTooltip';
+import { VIEW_THEMES } from './themes/viewThemes';
 
 function readInitialViewMode(): ViewMode {
   const param = new URLSearchParams(window.location.search)
@@ -48,8 +49,11 @@ export const App: React.FC = () => {
     () => new Set()
   );
   const [selectedEntity, setSelectedEntity] = useState<SelectedEntity>(null);
+  const [mapBearing, setMapBearing] = useState<number>(
+    () => VIEW_THEMES[readInitialViewMode()].bearing
+  );
   const [cameraCommand, setCameraCommand] = useState<{
-    type: 'fit' | 'hub' | 'orbit';
+    type: 'fit' | 'hub' | 'orbit' | 'north';
     seq: number;
   } | null>(null);
 
@@ -149,18 +153,34 @@ export const App: React.FC = () => {
     setFilters((prev) => ({ ...prev, [cat]: !prev[cat] }));
   }, []);
 
-  const handleToggleRoute = useCallback((routeId: string) => {
-    setHiddenRouteIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(routeId)) next.delete(routeId);
-      else next.add(routeId);
-      return next;
-    });
-  }, []);
+  const handleToggleRoute = useCallback(
+    (routeId: string) => {
+      const route = network?.routes[routeId];
+      setHiddenRouteIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(routeId)) {
+          next.delete(routeId);
+          // If the user explicitly turns a route back on while its operator filter was off, re-enable that category
+          if (route && !filtersRef.current[route.category]) {
+            setFilters((f) => ({ ...f, [route.category]: true }));
+          }
+        } else {
+          next.add(routeId);
+        }
+        return next;
+      });
+    },
+    [network]
+  );
 
   const handleResetRoutes = useCallback(() => {
     setHiddenRouteIds(new Set());
   }, []);
+
+  const handleHideAllRoutes = useCallback(() => {
+    if (!network) return;
+    setHiddenRouteIds(new Set(Object.keys(network.routes)));
+  }, [network]);
 
   const handleScrubTime = useCallback((sec: number) => {
     timeRef.current = sec;
@@ -269,7 +289,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
-  const issueCamera = useCallback((type: 'fit' | 'hub' | 'orbit') => {
+  const issueCamera = useCallback((type: 'fit' | 'hub' | 'orbit' | 'north') => {
     setCameraCommand((prev) => ({ type, seq: (prev?.seq ?? 0) + 1 }));
   }, []);
 
@@ -311,14 +331,17 @@ export const App: React.FC = () => {
           setInspectVehiclesSnapshot(vehiclesRef.current);
         }}
         cameraCommand={cameraCommand}
+        onBearingChange={setMapBearing}
       />
 
       <ViewModeBar
         viewMode={viewMode}
+        bearing={mapBearing}
         onChangeViewMode={handleChangeViewMode}
         onFitExtent={() => issueCamera('fit')}
         onFocusHub={() => issueCamera('hub')}
         onOrbit3D={() => issueCamera('orbit')}
+        onResetNorth={() => issueCamera('north')}
       />
 
       <TransitHud
@@ -337,6 +360,7 @@ export const App: React.FC = () => {
         hiddenRouteIds={hiddenRouteIds}
         onToggleRoute={handleToggleRoute}
         onResetRoutes={handleResetRoutes}
+        onHideAllRoutes={handleHideAllRoutes}
         countsByCategory={countsByCategory}
         countsByRoute={countsByRoute}
         densityCurve={densityCurve}

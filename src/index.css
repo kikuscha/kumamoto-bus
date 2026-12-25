@@ -84,9 +84,9 @@ body,
 }
 
 /* =========================================================
-   TOP-RIGHT VIEW MODE & CAMERA BAR
+   TOP-RIGHT VIEW MODE, CAMERA BAR & NORTH COMPASS
    ========================================================= */
-.topbar {
+.topbar-wrap {
   position: absolute;
   top: 16px;
   right: 20px;
@@ -94,9 +94,69 @@ body,
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.topbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 5px;
   border-radius: 14px;
   transition: background 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+}
+
+.north-compass-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease, transform 0.14s ease;
+}
+
+.north-compass-btn:hover {
+  transform: scale(1.06);
+}
+
+.north-compass-btn:active {
+  transform: scale(0.96);
+}
+
+.north-compass-btn--daylight {
+  background: rgba(255, 255, 255, 0.95);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(15, 23, 42, 0.10);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+  color: #334155;
+}
+
+.north-compass-btn--daylight.is-rotated {
+  border-color: rgba(220, 38, 38, 0.42);
+  box-shadow: 0 8px 24px rgba(220, 38, 38, 0.14);
+}
+
+.north-compass-btn--topo3d {
+  background: rgba(22, 27, 36, 0.90);
+  backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.28);
+  color: #e2e8f0;
+}
+
+.north-compass-btn--topo3d.is-rotated {
+  border-color: rgba(245, 158, 11, 0.55);
+  box-shadow: 0 10px 28px rgba(245, 158, 11, 0.18);
+}
+
+.north-compass-dial {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  will-change: transform;
 }
 
 .topbar--daylight {
@@ -506,15 +566,47 @@ body,
   padding: 2px 4px;
 }
 
-.bus-reset-btn {
-  border: none;
-  background: transparent;
+.bus-filter-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+
+.bus-action-btn {
+  flex: 1;
+  border: 1px solid rgba(0, 114, 188, 0.28);
+  background: rgba(0, 114, 188, 0.06);
   color: #0072bc;
   font-size: 10.5px;
   font-weight: 600;
-  padding: 0 0 6px;
+  padding: 4px 8px;
+  border-radius: 7px;
   cursor: pointer;
-  text-decoration: underline;
+  transition: all 0.14s ease;
+}
+
+.bus-action-btn:hover:not(:disabled) {
+  background: rgba(0, 114, 188, 0.13);
+  border-color: rgba(0, 114, 188, 0.45);
+}
+
+.bus-action-btn--muted {
+  border-color: rgba(15, 23, 42, 0.14);
+  background: rgba(15, 23, 42, 0.04);
+  color: #475569;
+}
+
+.bus-action-btn--muted:hover:not(:disabled) {
+  background: rgba(15, 23, 42, 0.09);
+  border-color: rgba(15, 23, 42, 0.24);
+  color: #0f172a;
+}
+
+.bus-action-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
 }
 
 .bus-route-grid {
@@ -972,10 +1064,14 @@ body,
 }
 
 @media (max-width: 900px) {
-  .topbar {
+  .topbar-wrap {
     top: 10px;
     right: 10px;
     left: 10px;
+    justify-content: space-between;
+  }
+  .topbar {
+    flex: 1;
     justify-content: space-between;
   }
   .station-card {

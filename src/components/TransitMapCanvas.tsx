@@ -25,7 +25,8 @@ interface TransitMapCanvasProps {
   stopPulsesRef: React.MutableRefObject<Map<string, StopPulse>>;
   selectedEntity: SelectedEntity;
   onSelectEntity: (entity: SelectedEntity) => void;
-  cameraCommand: { type: 'fit' | 'hub' | 'orbit'; seq: number } | null;
+  cameraCommand: { type: 'fit' | 'hub' | 'orbit' | 'north'; seq: number } | null;
+  onBearingChange?: (bearingDeg: number) => void;
 }
 
 function getCategoryOrder(cat: string): number {
@@ -48,11 +49,15 @@ export const TransitMapCanvas: React.FC<TransitMapCanvasProps> = ({
   selectedEntity,
   onSelectEntity,
   cameraCommand,
+  onBearingChange,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const hoveredIdRef = useRef<string | null>(null);
+  const onBearingChangeRef = useRef(onBearingChange);
+  const lastReportedBearingRef = useRef<number>(Number.NaN);
+  onBearingChangeRef.current = onBearingChange;
 
   const viewModeRef = useRef(viewMode);
   const filtersRef = useRef(filters);
@@ -269,6 +274,17 @@ export const TransitMapCanvas: React.FC<TransitMapCanvasProps> = ({
       }
     });
 
+    const emitBearing = () => {
+      const b = Math.round(map.getBearing() * 2) / 2;
+      if (b !== lastReportedBearingRef.current) {
+        lastReportedBearingRef.current = b;
+        onBearingChangeRef.current?.(b);
+      }
+    };
+
+    map.on('rotate', emitBearing);
+    map.on('moveend', emitBearing);
+
     map.once('load', () => {
       map.resize();
       if (viewModeRef.current === 'topo3d') {
@@ -281,6 +297,7 @@ export const TransitMapCanvas: React.FC<TransitMapCanvasProps> = ({
       } else {
         fitNetworkView(map, 'daylight', 0);
       }
+      emitBearing();
     });
 
     mapRef.current = map;
@@ -336,6 +353,12 @@ export const TransitMapCanvas: React.FC<TransitMapCanvasProps> = ({
         bearing: (map.getBearing() + 45) % 360,
         pitch: 58,
         duration: 850,
+      });
+    } else if (cameraCommand.type === 'north') {
+      map.easeTo({
+        bearing: 0,
+        ...(viewModeRef.current === 'daylight' ? { pitch: 0 } : {}),
+        duration: 600,
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

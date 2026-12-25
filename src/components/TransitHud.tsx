@@ -35,6 +35,7 @@ interface TransitHudProps {
   hiddenRouteIds: Set<string>;
   onToggleRoute: (routeId: string) => void;
   onResetRoutes: () => void;
+  onHideAllRoutes: () => void;
   countsByCategory: Record<TransitCategory, number>;
   countsByRoute: Record<string, number>;
   densityCurve: number[];
@@ -70,6 +71,7 @@ export const TransitHud: React.FC<TransitHudProps> = ({
   hiddenRouteIds,
   onToggleRoute,
   onResetRoutes,
+  onHideAllRoutes,
   countsByCategory,
   countsByRoute,
   densityCurve,
@@ -189,11 +191,22 @@ export const TransitHud: React.FC<TransitHudProps> = ({
                     className="bus-search-input"
                   />
                 </div>
-                {hiddenRouteIds.size > 0 && (
-                  <button className="bus-reset-btn" onClick={onResetRoutes}>
-                    Show all routes
+                <div className="bus-filter-actions">
+                  <button
+                    className="bus-action-btn"
+                    onClick={onResetRoutes}
+                    disabled={hiddenRouteIds.size === 0}
+                  >
+                    Show all
                   </button>
-                )}
+                  <button
+                    className="bus-action-btn bus-action-btn--muted"
+                    onClick={onHideAllRoutes}
+                    disabled={hiddenRouteIds.size >= allRoutes.length}
+                  >
+                    Hide all
+                  </button>
+                </div>
                 <div className="bus-route-grid">
                   {filteredRoutes.map((route) => {
                     const catEnabled = filters[route.category];
