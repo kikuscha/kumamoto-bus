@@ -25,7 +25,7 @@ import {
   roundCoord,
   saveGeometryCache,
 } from './lib/osmGeometry.mjs';
-import { routeBusWithValhalla } from './lib/valhallaRouter.mjs';
+import { isShapeCoveringStops, routeBusWithValhalla } from './lib/valhallaRouter.mjs';
 
 const ROOT = process.cwd();
 const RAW_DIR = path.join(ROOT, 'data', 'raw');
@@ -176,23 +176,27 @@ function computeCumDist(coords) {
   return { cum, total };
 }
 
+/**
+ * Viterbi Dynamic Programming monotonic stop-to-shape projection.
+ * Handles circular loops (L0-0, P0-0, SS), out-and-back routes (H1-1, W1-1),
+ * and cul-de-sac dips (K4-2 Technopolis) without ever jumping ahead to a later pass.
+ */
 function projectStopsMonotonic(stopCoords, shapeCoords) {
+  const S = stopCoords.length;
+  const M = shapeCoords.length - 1;
+  if (S === 0) return [];
+  if (M <= 0) return new Array(S).fill(0);
+
   const { cum, total } = computeCumDist(shapeCoords);
-  const dists = [];
-  let minSegIdx = 0;
 
-  for (let s = 0; s < stopCoords.length; s++) {
+  // Build candidate segment projections per stop (every local minimum + closest fallbacks)
+  const candidates = [];
+  for (let s = 0; s < S; s++) {
     const pt = stopCoords[s];
-    const isLast = s === stopCoords.length - 1;
-    const searchStart = isLast
-      ? Math.max(minSegIdx, Math.floor(shapeCoords.length * 0.5))
-      : minSegIdx;
+    const cosLat = Math.cos((pt[1] * Math.PI) / 180);
+    const segProjs = new Array(M);
 
-    let bestSq = Infinity;
-    let bestAlong = dists.length ? dists[dists.length - 1] : 0;
-    let bestSeg = searchStart;
-
-    for (let i = searchStart; i < shapeCoords.length - 1; i++) {
+    for (let i = 0; i < M; i++) {
       const [ax, ay] = shapeCoords[i];
       const [bx, by] = shapeCoords[i + 1];
       const dx = bx - ax;
@@ -204,20 +208,116 @@ function projectStopsMonotonic(stopCoords, shapeCoords) {
           : 0;
       const px = ax + t * dx;
       const py = ay + t * dy;
-      const dSq = (pt[0] - px) ** 2 + (pt[1] - py) ** 2;
-      if (dSq < bestSq) {
-        bestSq = dSq;
-        bestAlong = cum[i] + t * (cum[i + 1] - cum[i]);
-        bestSeg = i;
+      const distM = Math.hypot((pt[0] - px) * 111320 * cosLat, (pt[1] - py) * 110540);
+      const along = cum[i] + t * (cum[i + 1] - cum[i]);
+      segProjs[i] = { seg: i, distM, along };
+    }
+
+    const picked = new Map();
+    for (let i = 0; i < M; i++) {
+      const d = segProjs[i].distM;
+      const leftOk = i === 0 || d <= segProjs[i - 1].distM;
+      const rightOk = i === M - 1 || d <= segProjs[i + 1].distM;
+      if (leftOk && rightOk && d <= 450) {
+        picked.set(i, segProjs[i]);
       }
     }
 
-    const prev = dists.length ? dists[dists.length - 1] : 0;
-    const clamped = Math.max(prev, Math.min(total, bestAlong));
-    dists.push(Math.round(clamped));
-    minSegIdx = bestSeg;
+    // Always include top-6 closest segments as safety net
+    const sorted = segProjs.slice().sort((a, b) => a.distM - b.distM);
+    for (let k = 0; k < Math.min(6, sorted.length); k++) {
+      picked.set(sorted[k].seg, sorted[k]);
+    }
+    if (s === 0) picked.set(0, segProjs[0]);
+    if (s === S - 1) picked.set(M - 1, segProjs[M - 1]);
+
+    // Keep candidates sorted by along-distance
+    candidates.push([...picked.values()].sort((a, b) => a.along - b.along));
   }
 
+  // Forward Viterbi DP
+  const dp = candidates.map((cands) => new Float64Array(cands.length).fill(Infinity));
+  const back = candidates.map((cands) => new Int32Array(cands.length).fill(-1));
+
+  for (let c = 0; c < candidates[0].length; c++) {
+    const cand = candidates[0][c];
+    dp[0][c] = cand.distM * 3.0 + cand.along * 0.6;
+  }
+
+  for (let s = 1; s < S; s++) {
+    const realStep = haversineMeters(stopCoords[s - 1], stopCoords[s]);
+    const prevCands = candidates[s - 1];
+    const curCands = candidates[s];
+
+    for (let c = 0; c < curCands.length; c++) {
+      const cur = curCands[c];
+      let bestCost = Infinity;
+      let bestPrev = -1;
+
+      for (let p = 0; p < prevCands.length; p++) {
+        if (!Number.isFinite(dp[s - 1][p])) continue;
+        const prev = prevCands[p];
+        if (cur.along < prev.along - 1e-3) continue;
+
+        const deltaShape = Math.max(0, cur.along - prev.along);
+        const stepErr = Math.abs(deltaShape - realStep * 1.15) * 0.4;
+        const stuckPenalty =
+          realStep > 60 && deltaShape < realStep * 0.45
+            ? (realStep - deltaShape) * 3.0
+            : 0;
+        const jumpThreshold = Math.max(900, realStep * 3.5);
+        const jumpPenalty =
+          deltaShape > jumpThreshold ? (deltaShape - jumpThreshold) * 1.5 : 0;
+
+        const cost = dp[s - 1][p] + cur.distM * 3.0 + stepErr + stuckPenalty + jumpPenalty;
+        if (cost < bestCost) {
+          bestCost = cost;
+          bestPrev = p;
+        }
+      }
+
+      if (bestPrev !== -1) {
+        dp[s][c] = bestCost;
+        back[s][c] = bestPrev;
+      }
+    }
+
+    // Safety fallback if every candidate had cur.along < all prev.along (e.g. tiny jitter)
+    if (dp[s].every((v) => !Number.isFinite(v))) {
+      let bestPrev = 0;
+      for (let p = 1; p < prevCands.length; p++) {
+        if (dp[s - 1][p] < dp[s - 1][bestPrev]) bestPrev = p;
+      }
+      const lastIdx = curCands.length - 1;
+      dp[s][lastIdx] = dp[s - 1][bestPrev] + 1000;
+      back[s][lastIdx] = bestPrev;
+    }
+  }
+
+  // Pick optimal terminal state (preferring end of shape)
+  let bestEnd = 0;
+  let bestEndScore = Infinity;
+  const lastCands = candidates[S - 1];
+  for (let c = 0; c < lastCands.length; c++) {
+    const score = dp[S - 1][c] + (total - lastCands[c].along) * 0.6;
+    if (score < bestEndScore) {
+      bestEndScore = score;
+      bestEnd = c;
+    }
+  }
+
+  const dists = new Array(S);
+  let idx = bestEnd;
+  for (let s = S - 1; s >= 0; s--) {
+    dists[s] = Math.round(Math.max(0, Math.min(total, candidates[s][idx].along)));
+    idx = back[s][idx];
+    if (idx < 0) idx = 0;
+  }
+
+  // Enforce strict non-decreasing monotonicity after rounding
+  for (let s = 1; s < S; s++) {
+    if (dists[s] < dists[s - 1]) dists[s] = dists[s - 1];
+  }
   return dists;
 }
 
@@ -453,19 +553,22 @@ async function main() {
   }
 
   // Route every unique stop-sequence pattern along real Kumamoto streets via Valhalla (cached!)
+  // Automatically re-route any cached shape that fails start/end/intermediate stop coverage.
   const patternList = [...uniquePatterns.values()];
-  const uncachedCount = patternList.filter((p) => !valhallaCache[p.sig]).length;
+  const needsRouting = patternList.filter(
+    (p) => !valhallaCache[p.sig] || !isShapeCoveringStops(valhallaCache[p.sig], p.coords)
+  );
   console.log(
-    `\nRouting ${patternList.length} unique Kumamoto bus patterns via Valhalla costing:bus (${uncachedCount} uncached)...`
+    `\nRouting ${patternList.length} unique Kumamoto bus patterns via Valhalla costing:bus (${needsRouting.length} uncached or truncated)...`
   );
 
   let routedNow = 0;
-  await batchPromises(patternList, 3, 120, async (pat) => {
-    if (!valhallaCache[pat.sig]) {
+  await batchPromises(patternList, 3, 150, async (pat) => {
+    if (!valhallaCache[pat.sig] || !isShapeCoveringStops(valhallaCache[pat.sig], pat.coords)) {
       valhallaCache[pat.sig] = await routeBusWithValhalla(pat.coords);
       routedNow++;
-      if (routedNow % 25 === 0 || routedNow === uncachedCount) {
-        console.log(`  [Valhalla] ${routedNow}/${uncachedCount} patterns routed...`);
+      if (routedNow % 10 === 0 || routedNow === needsRouting.length) {
+        console.log(`  [Valhalla] ${routedNow}/${needsRouting.length} patterns routed...`);
         // Checkpoint cache periodically
         await saveGeometryCache(CACHE_PATH, valhallaCache);
       }

@@ -64,6 +64,53 @@ function extractLegsShape(json) {
   return merged;
 }
 
+function pointToPolylineDistMeters(pt, poly) {
+  let best = Infinity;
+  const latMid = (pt[1] * Math.PI) / 180;
+  const cosLat = Math.cos(latMid);
+  for (let i = 0; i < poly.length - 1; i++) {
+    const ax = poly[i][0];
+    const ay = poly[i][1];
+    const bx = poly[i + 1][0];
+    const by = poly[i + 1][1];
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    const t =
+      lenSq > 0
+        ? Math.max(0, Math.min(1, ((pt[0] - ax) * dx + (pt[1] - ay) * dy) / lenSq))
+        : 0;
+    const px = ax + t * dx;
+    const py = ay + t * dy;
+    const d = Math.hypot((pt[0] - px) * 111320 * cosLat, (pt[1] - py) * 110540);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+/**
+ * Validate that a Valhalla shape actually spans from the first stop to the last stop
+ * and passes reasonably close to every intermediate stop (catches trace_route truncations).
+ */
+export function isShapeCoveringStops(shapeCoords, stopCoords) {
+  if (!shapeCoords || shapeCoords.length < 2 || !stopCoords || stopCoords.length < 2) {
+    return false;
+  }
+  const startGap = haversineMeters(stopCoords[0], shapeCoords[0]);
+  const endGap = haversineMeters(
+    stopCoords[stopCoords.length - 1],
+    shapeCoords[shapeCoords.length - 1]
+  );
+  if (startGap > 350 || endGap > 350) return false;
+
+  for (let i = 1; i < stopCoords.length - 1; i++) {
+    if (pointToPolylineDistMeters(stopCoords[i], shapeCoords) > 450) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /** Primary: Valhalla HMM Viterbi map-matcher (`trace_route` with `costing: 'bus'`) */
 async function traceBusShape(coords) {
   const shape = coords.map(([lng, lat], idx) => ({
@@ -76,13 +123,14 @@ async function traceBusShape(coords) {
     costing: 'bus',
     shape_match: 'map_snap',
     trace_options: {
-      search_radius: 65,
+      search_radius: 75,
       gps_accuracy: 25,
+      breakage_distance: 25000,
       turn_penalty_factor: 200,
     },
     costing_options: {
       bus: {
-        use_highways: 0.25,
+        use_highways: 0.35,
         use_tolls: 0.0,
       },
     },
@@ -121,14 +169,14 @@ async function routeChunkMax9(chunkCoords) {
     lat,
     lon: lng,
     type: idx === 0 || idx === chunkCoords.length - 1 ? 'break' : 'through',
-    radius: 40,
+    radius: 50,
   }));
 
   const body = JSON.stringify({
     costing: 'bus',
     costing_options: {
       bus: {
-        use_highways: 0.25,
+        use_highways: 0.35,
         use_tolls: 0.0,
       },
     },
@@ -161,17 +209,26 @@ export async function routeBusWithValhalla(rawStopCoords) {
   const clean = cleanWaypoints(rawStopCoords);
   if (clean.length < 2) return clean.map((c) => roundCoord(c));
 
-  // 1. Try single-call HMM Viterbi bus map-matching across the entire route
-  try {
-    const traced = await traceBusShape(clean);
-    if (traced && traced.length >= 2) {
-      return simplifyPolyline(traced, 0.00003);
-    }
-  } catch {
-    // Fall through to chunked /route
+  // Express routes with <= 9 stops (like 3-stop AP-1 Airport Bus) route cleanly in a single /route call
+  let maxStopGap = 0;
+  for (let i = 1; i < clean.length; i++) {
+    const g = haversineMeters(clean[i - 1], clean[i]);
+    if (g > maxStopGap) maxStopGap = g;
   }
 
-  // 2. Fallback: chunked /route (<= 9 locations per call)
+  // 1. Try single-call HMM Viterbi bus map-matching when stops are reasonably spaced
+  if (clean.length > 9 && maxStopGap <= 2500) {
+    try {
+      const traced = await traceBusShape(clean);
+      if (traced && isShapeCoveringStops(traced, clean)) {
+        return simplifyPolyline(traced, 0.00003);
+      }
+    } catch {
+      // Fall through to chunked /route
+    }
+  }
+
+  // 2. Chunked /route (<= 9 locations per call) — never truncates across long express legs
   const MAX_CHUNK = 9;
   const full = [];
   for (let start = 0; start < clean.length - 1; start += MAX_CHUNK - 1) {
