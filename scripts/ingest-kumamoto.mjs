@@ -39,6 +39,8 @@ const SAKURAMACHI_COORD = [130.70354, 32.79982];
 const STOP_COORD_OVERRIDES = {
   // 鶴の原温泉 outbound pin was misplaced 100m west on a narrow side alley; snap to the actual main-road stop
   'dentetsu:100983_2': [130.72888, 32.8689],
+  // 鶴の原北口 outbound pin sat 15m south on a side-street T-junction; snap onto the main east-west road
+  'dentetsu:100984_2': [130.72614, 32.86943],
 };
 
 // Canonical normal operating dates (avoiding Dec 29–Jan 3 New Year special timetables)
@@ -560,38 +562,32 @@ async function main() {
     );
   }
 
-  // Route every unique stop-sequence pattern along real Kumamoto streets via Valhalla (cached!)
-  // Automatically re-route any cached shape that fails start/end/intermediate stop coverage.
+  // Route every unique stop-sequence pattern via Valhalla /route using chunk-level caching
+  // (shared straight chunks reuse disk cache instantly; only new/corner chunks call Valhalla)
   const patternList = [...uniquePatterns.values()];
-  const needsRouting = patternList.filter(
-    (p) => !valhallaCache[p.sig] || !isShapeCoveringStops(valhallaCache[p.sig], p.coords)
-  );
+  const startChunks = Object.keys(chunkCache).length;
   console.log(
-    `\nRouting ${patternList.length} unique Kumamoto bus patterns via Valhalla costing:bus (${needsRouting.length} uncached or truncated)...`
+    `\nAssembling ${patternList.length} unique Kumamoto bus patterns via Valhalla /route (${startChunks} chunks already cached)...`
   );
 
-  let routedNow = 0;
-  await batchPromises(patternList, 4, 80, async (pat) => {
-    if (!valhallaCache[pat.sig] || !isShapeCoveringStops(valhallaCache[pat.sig], pat.coords)) {
-      valhallaCache[pat.sig] = await routeBusWithValhalla(pat.coords, chunkCache);
-      routedNow++;
-      if (routedNow % 15 === 0 || routedNow === needsRouting.length) {
-        console.log(`  [Valhalla /route] ${routedNow}/${needsRouting.length} patterns routed (${Object.keys(chunkCache).length} unique chunks cached)...`);
-        // Checkpoint both caches periodically
-        await Promise.all([
-          saveGeometryCache(CACHE_PATH, valhallaCache),
-          saveGeometryCache(CHUNK_CACHE_PATH, chunkCache),
-        ]);
-      }
+  let assembled = 0;
+  let lastSavedChunks = startChunks;
+  await batchPromises(patternList, 4, 40, async (pat) => {
+    const shape = await routeBusWithValhalla(pat.coords, chunkCache);
+    shapesOut[pat.shapeId] = shape;
+    extendBounds(shape);
+    assembled++;
+    const curChunks = Object.keys(chunkCache).length;
+    if (curChunks - lastSavedChunks >= 25 || assembled === patternList.length) {
+      console.log(
+        `  [Valhalla /route] ${assembled}/${patternList.length} patterns assembled (+${curChunks - startChunks} new chunks, ${curChunks} total)...`
+      );
+      lastSavedChunks = curChunks;
+      await saveGeometryCache(CHUNK_CACHE_PATH, chunkCache);
     }
-    shapesOut[pat.shapeId] = valhallaCache[pat.sig];
-    extendBounds(shapesOut[pat.shapeId]);
   });
 
-  await Promise.all([
-    saveGeometryCache(CACHE_PATH, valhallaCache),
-    saveGeometryCache(CHUNK_CACHE_PATH, chunkCache),
-  ]);
+  await saveGeometryCache(CHUNK_CACHE_PATH, chunkCache);
 
   // Set fallback primary coordinates on each route
   for (const r of Object.values(routesOut)) {

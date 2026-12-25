@@ -174,6 +174,11 @@ function bearingDeg(a, b) {
   return Math.round(((Math.atan2(y, x) * 180) / Math.PI + 360) % 360);
 }
 
+function angleDiffDeg(a, b) {
+  const d = Math.abs(a - b) % 360;
+  return d > 180 ? 360 - d : d;
+}
+
 /**
  * Primary: Valhalla `/route` (`costing: 'bus'`) in chunks of <= 9 locations.
  * Respects OSM road hierarchy (prefers main bus arterials/boulevards over residential
@@ -245,8 +250,16 @@ export async function routeBusWithValhalla(rawStopCoords, chunkCache = null) {
     const slice = clean.slice(start, end);
     if (slice.length < 2) break;
 
-    const startHeading =
-      start > 0 ? bearingDeg(clean[start - 1], clean[start]) : null;
+    // Only constrain seam heading on straight corridors (<= 35 deg turn);
+    // never force incoming heading across a corner turn at a chunk boundary!
+    let startHeading = null;
+    if (start > 0 && start + 1 < clean.length) {
+      const bIn = bearingDeg(clean[start - 1], clean[start]);
+      const bOut = bearingDeg(clean[start], clean[start + 1]);
+      if (angleDiffDeg(bIn, bOut) <= 35) {
+        startHeading = bIn;
+      }
+    }
     const headingBucket =
       startHeading !== null ? Math.round(startHeading / 15) * 15 : 'none';
     const chunkKey =
