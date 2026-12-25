@@ -26,14 +26,14 @@ export const VIEW_THEMES: Record<ViewMode, ViewThemeConfig> = {
     bearing: 0,
     enable3DBuildings: false,
     colors: {
-      'bus-airport': { stroke: '#0072BC', core: '#0072BC', glow: 'rgba(0,114,188,0.28)' },
+      'bus-airport': { stroke: '#0072BC', core: '#0072BC', glow: 'rgba(0,114,188,0.22)' },
       'bus-sanko': { stroke: '#009E8B', core: '#009E8B', glow: 'rgba(0,158,139,0.22)' },
       'bus-toshi': { stroke: '#E06D1B', core: '#E06D1B', glow: 'rgba(224,109,27,0.22)' },
       'bus-kuma': { stroke: '#C9365A', core: '#C9365A', glow: 'rgba(201,54,90,0.22)' },
       'bus-dentetsu': { stroke: '#6D4AFF', core: '#6D4AFF', glow: 'rgba(109,74,255,0.22)' },
     },
-    routeOpacity: { airport: 0.90, bus: 0.44 },
-    routeWidth: { airport: 3.6, bus: 1.65 },
+    routeOpacity: { airport: 0.44, bus: 0.44 },
+    routeWidth: { airport: 1.65, bus: 1.65 },
   },
   topo3d: {
     id: 'topo3d',
@@ -45,14 +45,14 @@ export const VIEW_THEMES: Record<ViewMode, ViewThemeConfig> = {
     bearing: -22,
     enable3DBuildings: true,
     colors: {
-      'bus-airport': { stroke: '#0072BC', core: '#1EA7FD', glow: 'rgba(0,114,188,0.45)' },
+      'bus-airport': { stroke: '#0072BC', core: '#1EA7FD', glow: 'rgba(0,114,188,0.42)' },
       'bus-sanko': { stroke: '#009E8B', core: '#16D9BE', glow: 'rgba(0,158,139,0.42)' },
       'bus-toshi': { stroke: '#D97706', core: '#F59E0B', glow: 'rgba(245,158,11,0.42)' },
       'bus-kuma': { stroke: '#E11D48', core: '#FB7185', glow: 'rgba(225,29,72,0.40)' },
       'bus-dentetsu': { stroke: '#6D4AFF', core: '#8B5CF6', glow: 'rgba(109,74,255,0.42)' },
     },
-    routeOpacity: { airport: 0.85, bus: 0.44 },
-    routeWidth: { airport: 3.8, bus: 1.8 },
+    routeOpacity: { airport: 0.44, bus: 0.44 },
+    routeWidth: { airport: 1.8, bus: 1.8 },
   },
 };
 

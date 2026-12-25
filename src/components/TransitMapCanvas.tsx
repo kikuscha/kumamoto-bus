@@ -376,7 +376,7 @@ export const TransitMapCanvas: React.FC<TransitMapCanvasProps> = ({
             const selected = selectedRef.current;
             const hoveredId = hoveredIdRef.current;
 
-            // 1. Draw transit routes (deduplicated per shape+category; Airport Bus on top)
+            // 1. Draw transit routes (deduplicated per shape+category; uniform bus styling)
             const sortedRoutes = Object.values(network.routes).sort(
               (a, b) => getCategoryOrder(a.category) - getCategoryOrder(b.category)
             );
@@ -389,16 +389,13 @@ export const TransitMapCanvas: React.FC<TransitMapCanvasProps> = ({
               if (!activeFilters[route.category] || hiddenRoutes.has(route.id)) {
                 continue;
               }
-              const isAirport = route.category === 'bus-airport';
               const palette = theme.colors[route.category];
               const shapeIds =
                 route.shapeIds && route.shapeIds.length > 0 && network.shapes
                   ? route.shapeIds
                   : [route.id];
 
-              const baseWidth =
-                (isAirport ? theme.routeWidth.airport : theme.routeWidth.bus) *
-                zoomScale;
+              const baseWidth = theme.routeWidth.bus * zoomScale;
 
               for (const sid of shapeIds) {
                 const drawKey = `${route.category}:${sid}`;
@@ -411,62 +408,17 @@ export const TransitMapCanvas: React.FC<TransitMapCanvasProps> = ({
 
                 const pts = coordList.map((c) => map.project(c));
 
-                const tracePath = () => {
-                  ctx.beginPath();
-                  ctx.moveTo(pts[0].x, pts[0].y);
-                  for (let i = 1; i < pts.length; i++) {
-                    ctx.lineTo(pts[i].x, pts[i].y);
-                  }
-                };
-
-                if (mode === 'daylight') {
-                  ctx.save();
-                  if (isAirport) {
-                    tracePath();
-                    ctx.strokeStyle = '#FFFFFF';
-                    ctx.globalAlpha = 0.92;
-                    ctx.lineWidth = baseWidth + 2.4;
-                    ctx.stroke();
-                  }
-
-                  tracePath();
-                  ctx.strokeStyle = palette.stroke;
-                  ctx.globalAlpha = isAirport
-                    ? theme.routeOpacity.airport
-                    : theme.routeOpacity.bus;
-                  ctx.lineWidth = baseWidth;
-                  ctx.stroke();
-                  ctx.restore();
-                } else {
-                  ctx.save();
-                  if (isAirport) {
-                    ctx.beginPath();
-                    ctx.moveTo(pts[0].x, pts[0].y + 2.5);
-                    for (let i = 1; i < pts.length; i++) {
-                      ctx.lineTo(pts[i].x, pts[i].y + 2.5);
-                    }
-                    ctx.strokeStyle = 'rgba(28, 34, 46, 0.16)';
-                    ctx.lineWidth = baseWidth + 1.4;
-                    ctx.stroke();
-                  }
-
-                  tracePath();
-                  ctx.strokeStyle = palette.stroke;
-                  ctx.globalAlpha = isAirport
-                    ? theme.routeOpacity.airport
-                    : theme.routeOpacity.bus;
-                  ctx.lineWidth = baseWidth;
-                  ctx.stroke();
-
-                  if (isAirport) {
-                    tracePath();
-                    ctx.strokeStyle = '#FFFFFF';
-                    ctx.globalAlpha = 0.32;
-                    ctx.lineWidth = Math.max(1, baseWidth * 0.25);
-                    ctx.stroke();
-                  }
-                  ctx.restore();
+                ctx.save();
+                ctx.beginPath();
+                ctx.moveTo(pts[0].x, pts[0].y);
+                for (let i = 1; i < pts.length; i++) {
+                  ctx.lineTo(pts[i].x, pts[i].y);
                 }
+                ctx.strokeStyle = palette.stroke;
+                ctx.globalAlpha = theme.routeOpacity.bus;
+                ctx.lineWidth = baseWidth;
+                ctx.stroke();
+                ctx.restore();
               }
             }
 
@@ -646,11 +598,10 @@ export const TransitMapCanvas: React.FC<TransitMapCanvasProps> = ({
               ctx.restore();
             }
 
-            // 3. Draw active moving & dwelling vehicles (Airport buses drawn on top)
+            // 3. Draw active moving & dwelling vehicles (uniform bus styling)
             const vehicles = vehiclesRef.current;
             for (let i = 0; i < vehicles.length; i++) {
               const v = vehicles[i];
-              const isAirport = v.category === 'bus-airport';
               const palette = theme.colors[v.category];
               const head = map.project(v.coord);
               if (
@@ -670,16 +621,15 @@ export const TransitMapCanvas: React.FC<TransitMapCanvasProps> = ({
                 // Minimal Daylight: crisp labeled pills with NO distracting long trailing wake
                 ctx.save();
                 ctx.globalAlpha = 1;
-                const showBadge =
-                  zoom >= 12.6 || isAirport || isSelected || isHovered;
+                const showBadge = zoom >= 12.6 || isSelected || isHovered;
                 if (showBadge) {
                   const badgeTxt = v.routeCode;
                   ctx.font = `700 ${Math.round(
-                    (isAirport ? 10 : 8.8) * Math.min(1.12, zoomScale)
+                    8.8 * Math.min(1.12, zoomScale)
                   )}px "Inter", "Noto Sans JP", sans-serif`;
                   const txtW = ctx.measureText(badgeTxt).width;
-                  const pillW = Math.max(isAirport ? 22 : 18, txtW + 8);
-                  const pillH = isAirport ? 18 : 15;
+                  const pillW = Math.max(18, txtW + 8);
+                  const pillH = 15;
 
                   ctx.shadowColor = 'rgba(15, 23, 42, 0.20)';
                   ctx.shadowBlur = isSelected ? 9 : 3.5;
@@ -723,7 +673,7 @@ export const TransitMapCanvas: React.FC<TransitMapCanvasProps> = ({
               } else {
                 // Topographic / 3D Tilt: ground shadow + short subtle ribbon + elevated 3D labeled pill
                 ctx.save();
-                const liftPx = (isAirport ? 12 : 9) * zoomScale;
+                const liftPx = 9 * zoomScale;
                 const trailPts = v.trail.map((c) => map.project(c));
 
                 if (trailPts.length >= 2) {
@@ -736,7 +686,7 @@ export const TransitMapCanvas: React.FC<TransitMapCanvasProps> = ({
                     ctx.lineTo(trailPts[t + 1].x, trailPts[t + 1].y);
                     ctx.strokeStyle = palette.core;
                     ctx.globalAlpha = frac * 0.48;
-                    ctx.lineWidth = (isAirport ? 3.2 : 2.0) * zoomScale * frac;
+                    ctx.lineWidth = 2.0 * zoomScale * frac;
                     ctx.lineCap = 'round';
                     ctx.stroke();
                   }
@@ -749,8 +699,8 @@ export const TransitMapCanvas: React.FC<TransitMapCanvasProps> = ({
                 ctx.ellipse(
                   head.x,
                   head.y + 1,
-                  (isAirport ? 5.6 : 4.2) * zoomScale,
-                  (isAirport ? 2.6 : 2.0) * zoomScale,
+                  4.2 * zoomScale,
+                  2.0 * zoomScale,
                   0,
                   0,
                   Math.PI * 2
@@ -768,18 +718,17 @@ export const TransitMapCanvas: React.FC<TransitMapCanvasProps> = ({
 
                 const bx = head.x;
                 const by = head.y - liftPx;
-                const showBadge =
-                  zoom >= 12.6 || isAirport || isSelected || isHovered;
+                const showBadge = zoom >= 12.6 || isSelected || isHovered;
 
                 ctx.globalAlpha = 1;
                 if (showBadge) {
                   const badgeTxt = v.routeCode;
                   ctx.font = `700 ${Math.round(
-                    (isAirport ? 10 : 8.8) * Math.min(1.12, zoomScale)
+                    8.8 * Math.min(1.12, zoomScale)
                   )}px "Inter", "Noto Sans JP", sans-serif`;
                   const txtW = ctx.measureText(badgeTxt).width;
-                  const pillW = Math.max(isAirport ? 22 : 18, txtW + 8);
-                  const pillH = isAirport ? 18 : 15;
+                  const pillW = Math.max(18, txtW + 8);
+                  const pillH = 15;
 
                   ctx.shadowColor = palette.glow;
                   ctx.shadowBlur = isSelected ? 12 : 6;
@@ -806,7 +755,7 @@ export const TransitMapCanvas: React.FC<TransitMapCanvasProps> = ({
                   ctx.fillText(badgeTxt, bx, by + 0.5);
                 } else {
                   const r =
-                    (isAirport ? 5.2 : 4.0) *
+                    4.0 *
                     zoomScale *
                     (isSelected || isHovered ? 1.35 : 1);
                   ctx.shadowColor = palette.glow;
