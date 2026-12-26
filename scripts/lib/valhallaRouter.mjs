@@ -186,7 +186,7 @@ function angleDiffDeg(a, b) {
  * never trigger multi-kilometer `through` U-turn avoidance detours, while still
  * respecting OSM road hierarchy (arterials > residential alleys).
  */
-async function routeChunkMax9(chunkCoords, startHeading = null, radius = 45) {
+async function routeChunkMax9(chunkCoords, startHeading = null, radius = 45, useHighways = 0.35) {
   const locations = chunkCoords.map(([lng, lat], idx) => {
     const loc = {
       lat,
@@ -205,7 +205,7 @@ async function routeChunkMax9(chunkCoords, startHeading = null, radius = 45) {
     costing: 'bus',
     costing_options: {
       bus: {
-        use_highways: 0.35,
+        use_highways: useHighways,
         use_tolls: 0.0,
         use_living_streets: 0.0,
         use_tracks: 0.0,
@@ -315,7 +315,7 @@ async function healChunkLollipops(slice, sliceNames, seg, startHeading, chunkCac
         startHeading !== null ? Math.round(startHeading / 15) * 15 : 'none';
       const healKey =
         nextSlice.map((c) => `${c[0].toFixed(4)},${c[1].toFixed(4)}`).join('|') +
-        `@h${headingBucket}`;
+        `@h${headingBucket}@via`;
 
       let healed = chunkCache ? chunkCache[healKey] : null;
       if (!healed) {
@@ -338,12 +338,20 @@ async function healChunkLollipops(slice, sliceNames, seg, startHeading, chunkCac
         continue;
       }
 
-      // Safety guard: ONLY accept if the loop-free road still passes within 50m of the skipped stop!
+      // Safety guard: ONLY accept if loop-free road passes within 50m of skipped stop AND is actually shorter!
       const distToRoad = pointToPolylineDistMeters(skippedCoord, healed);
+      let curLen = 0;
+      for (let k = 1; k < curSeg.length; k++) curLen += haversineMeters(curSeg[k - 1], curSeg[k]);
+      let healedLen = 0;
+      for (let k = 1; k < healed.length; k++) healedLen += haversineMeters(healed[k - 1], healed[k]);
       const prevMaxLoop = loops[0].loopLen;
       const nextLoops = findAllLollipopLoops(healed);
       const nextMaxLoop = nextLoops.length ? nextLoops[0].loopLen : 0;
-      if (distToRoad <= 50 && (nextLoops.length < loops.length || nextMaxLoop < prevMaxLoop * 0.6)) {
+      if (
+        distToRoad <= 50 &&
+        healedLen < curLen - 20 &&
+        (nextLoops.length < loops.length || nextMaxLoop < prevMaxLoop * 0.6)
+      ) {
         curSlice = nextSlice;
         curNames = nextNames;
         curSeg = healed;
@@ -358,6 +366,73 @@ async function healChunkLollipops(slice, sliceNames, seg, startHeading, chunkCac
   }
 
   return curSeg;
+}
+
+/** Check if any single consecutive stop-to-stop leg inside a chunk detours >1.25x and >+70m */
+function hasPerLegDetour(seg, slice) {
+  if (!seg || seg.length < 2 || slice.length < 2) return true;
+  const cum = [0];
+  for (let i = 1; i < seg.length; i++) {
+    cum.push(cum[i - 1] + haversineMeters(seg[i - 1], seg[i]));
+  }
+  let prevAlong = 0;
+  let minIdx = 0;
+  for (let s = 0; s < slice.length; s++) {
+    const pt = slice[s];
+    let bestD = Infinity;
+    let bestAlong = prevAlong;
+    let bestIdx = minIdx;
+    for (let i = minIdx; i < seg.length; i++) {
+      const d = haversineMeters(pt, seg[i]);
+      if (d < bestD) {
+        bestD = d;
+        bestAlong = cum[i];
+        bestIdx = i;
+      }
+    }
+    if (s > 0) {
+      const straight = haversineMeters(slice[s - 1], slice[s]);
+      const actual = bestAlong - prevAlong;
+      if (actual > straight * 1.25 && actual - straight > 70) {
+        return true;
+      }
+    }
+    prevAlong = bestAlong;
+    minIdx = bestIdx;
+  }
+  return false;
+}
+
+/** Count unnecessary U-turn hairpins near non-reversing stops (e.g. backtracking 300m to a highway) */
+function countUnnecessaryUTurns(seg, slice) {
+  if (!seg || seg.length < 3) return 0;
+  let count = 0;
+  for (let i = 1; i < seg.length - 1; i++) {
+    const d1 = haversineMeters(seg[i - 1], seg[i]);
+    const d2 = haversineMeters(seg[i], seg[i + 1]);
+    if (Math.min(d1, d2) > 25 && Math.max(d1, d2) > 100) {
+      const v1x = seg[i][0] - seg[i - 1][0];
+      const v1y = seg[i][1] - seg[i - 1][1];
+      const v2x = seg[i + 1][0] - seg[i][0];
+      const v2y = seg[i + 1][1] - seg[i][1];
+      const mag = Math.hypot(v1x, v1y) * Math.hypot(v2x, v2y);
+      if (mag > 0 && (v1x * v2x + v1y * v2y) / mag < -0.92) {
+        let isRealReversal = false;
+        for (let s = 1; s < slice.length - 1; s++) {
+          if (haversineMeters(slice[s], seg[i]) <= 150) {
+            const b1 = bearingDeg(slice[s - 1], slice[s]);
+            const b2 = bearingDeg(slice[s], slice[s + 1]);
+            if (angleDiffDeg(b1, b2) > 120) {
+              isRealReversal = true;
+              break;
+            }
+          }
+        }
+        if (!isRealReversal) count++;
+      }
+    }
+  }
+  return count;
 }
 
 export async function routeBusWithValhalla(rawStopCoords, chunkCache = null, rawStopNames = null) {
@@ -406,12 +481,8 @@ export async function routeBusWithValhalla(rawStopCoords, chunkCache = null, raw
     let seg = chunkCache ? chunkCache[viaKey] : null;
     if (!seg && chunkCache && chunkCache[baseKey]) {
       const legacy = chunkCache[baseKey];
-      let straight = 0;
-      for (let k = 1; k < slice.length; k++) straight += haversineMeters(slice[k - 1], slice[k]);
-      let actual = 0;
-      for (let k = 1; k < legacy.length; k++) actual += haversineMeters(legacy[k - 1], legacy[k]);
-      // Reuse already-tight legacy chunks; upgrade detoured chunks (>1.22x AND >+180m) to `via`
-      if (!(actual > straight * 1.22 && actual - straight > 180) && findAllLollipopLoops(legacy).length === 0) {
+      // Only reuse legacy `through` chunks if EVERY single stop-to-stop leg is tight & loop-free
+      if (!hasPerLegDetour(legacy, slice) && findAllLollipopLoops(legacy).length === 0) {
         seg = legacy;
       }
     }
@@ -441,6 +512,30 @@ export async function routeBusWithValhalla(rawStopCoords, chunkCache = null, raw
       if (seg && chunkCache) {
         chunkCache[viaKey] = simplifyPolyline(seg, 0.00003);
         seg = chunkCache[viaKey];
+      }
+    }
+
+    // Prevent unnecessary highway-backtrack U-turns (e.g. Memigaki backtracking 320m to Route 218)
+    const segUTurns = seg ? countUnnecessaryUTurns(seg, slice) : 0;
+    if (segUTurns > 0) {
+      const noHwKey = `${baseKey}@via_lowhw`;
+      let alt = chunkCache ? chunkCache[noHwKey] : null;
+      if (!alt) {
+        try {
+          alt = await routeChunkMax9(slice, startHeading, 45, 0.05);
+          if (!alt && startHeading !== null) {
+            alt = await routeChunkMax9(slice, null, 45, 0.05);
+          }
+          if (alt && chunkCache) {
+            chunkCache[noHwKey] = simplifyPolyline(alt, 0.00003);
+            alt = chunkCache[noHwKey];
+          }
+        } catch {
+          alt = null;
+        }
+      }
+      if (alt && countUnnecessaryUTurns(alt, slice) < segUTurns) {
+        seg = alt;
       }
     }
 

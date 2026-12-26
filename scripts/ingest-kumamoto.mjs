@@ -52,6 +52,12 @@ const STOP_COORD_OVERRIDES = {
   'sanko:102905_1': [130.60147, 32.82295],
   // 東部交流センター前 pin sits inside a one-way facility loop causing J3-3 inbound to loop 2.1km; snap to the main road junction
   'toshi:100645_1': [130.79646, 32.80744],
+  // 高橋中間 inbound pin sat 10m north on a residential side street instead of 小島新町線
+  'sanko:103021_1': [130.65604, 32.7861],
+  // 西高校前 pin sat 12m north inside the school service driveway instead of the main road
+  'sanko:103629_1': [130.64967, 32.78168],
+  // 御領（熊本市南区） outbound pin sat north of a side junction off 国道266号旧道; match inbound pin
+  'kuma:100236_2': [130.72658, 32.697],
 };
 
 // Canonical normal operating dates (avoiding Dec 29–Jan 3 New Year special timetables)
