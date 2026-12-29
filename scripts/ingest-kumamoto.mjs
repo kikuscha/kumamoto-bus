@@ -58,6 +58,8 @@ const STOP_COORD_OVERRIDES = {
   'sanko:103629_1': [130.64967, 32.78168],
   // 御領（熊本市南区） outbound pin sat north of a side junction off 国道266号旧道; match inbound pin
   'kuma:100236_2': [130.72658, 32.697],
+  // 麻生田 outbound pin sat 7m NE onto an unclassified side-street stub off 熊本北バイパス; snap onto Bypass way 134841686
+  'dentetsu:100805_1': [130.74245, 32.8472],
 };
 
 // Canonical normal operating dates (avoiding Dec 29–Jan 3 New Year special timetables)
